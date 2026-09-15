@@ -1,0 +1,5 @@
+scenedetect
+ffmpeg-python
+python-dotenv
+requests
+tinytag
