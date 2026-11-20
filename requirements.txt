@@ -3,3 +3,5 @@ ffmpeg-python
 python-dotenv
 requests
 tinytag
+langchain-groq
+langchain
