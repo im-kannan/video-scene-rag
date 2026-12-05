@@ -1,8 +1,8 @@
 # Video Scene RAG
 
-A prototype for retrieving scene-level video clips with text queries. It detects scene changes, extracts clips, embeds each clip with Gemini, and stores the vectors and metadata in a persistent Chroma collection.
+A prototype for retrieving scene-level video clips with text queries. It detects scene changes, extracts clips, embeds each clip with Gemini, and stores the vectors and metadata in a persistent Chroma collection. A FastAPI service exposes ingestion and search, and a Streamlit UI lets users ingest local videos, search, and preview retrieved scenes.
 
-> **Status:** The current workflow is notebook-based. The API, pipeline, reranking, and generation modules are placeholders; there is not yet an implemented chatbot or grounded response-generation endpoint.
+> **Status:** Retrieval and clip preview are implemented. The UI presents search history in a chat-style layout, but the project does not yet generate natural-language answers. The separate pipeline, reranking, and generation modules remain placeholders.
 
 ## What it does today
 
@@ -11,6 +11,7 @@ A prototype for retrieving scene-level video clips with text queries. It detects
 3. Creates one Gemini multimodal embedding per clip.
 4. Upserts the embeddings, metadata, and a clip-path reference into Chroma.
 5. Embeds a text query with the same Gemini embedding model and retrieves the nearest clips.
+6. Returns the matching clip previews through FastAPI for display in Streamlit.
 
 The current `documents` value is the clip's file path, not a caption or transcript. Retrieval is based on the stored video embedding; use captions or transcripts as documents if a later generation step needs textual context.
 
@@ -53,12 +54,37 @@ Configuration is loaded from environment variables and `.env` by [settings.py](s
 | `VECTORSTORE_PERSIST_DIR` | `data/chroma_db` | Persistent Chroma database |
 | `VECTORSTORE_COLLECTION_NAME` | `veltrix_hr_documents` | Chroma collection |
 | `VECTORSTORE_RETRIEVER_TOP_K` | `3` | Default number of retrieval results |
+| `API_HOST` | `0.0.0.0` | FastAPI bind address |
+| `API_PORT` | `8000` | FastAPI port |
+| `VIDEO_RAG_API_URL` | `http://127.0.0.1:8000` | Optional Streamlit API URL override |
 
-Open [notebook.ipynb](notebook.ipynb) in Jupyter and select the project's Python environment. The notebook currently expects a source file named `HelpDesk Demo.mp4` in `SOURCE_VIDEO_DIR`; edit that cell if your video has another name. Run the cells in order to split the video, initialize the embedder and vector store, and ingest the chunks.
+Put MP4 source videos in `SOURCE_VIDEO_DIR`. Run the API and UI from the repository root in separate terminals:
 
-The ingestion cell embeds chunks sequentially, then sends them to Chroma in one batch. Its IDs are retained in the chunk metadata (or derived from the resolved clip path when missing), so re-running ingestion with the same IDs updates records instead of adding duplicates.
+```powershell
+uvicorn src.main:app --reload --host 0.0.0.0 --port 8000
+```
 
-Example query:
+```powershell
+uv run python -m streamlit run src\ui.py
+```
+
+The UI loads the video library from the API, previews each MP4, and provides an **Ingest video** button beside it. The API detects scenes, embeds the selected video's clips with bounded concurrency, and upserts them into Chroma before returning. The UI refreshes ingestion status every two seconds and disables ingest buttons while a video is processing. The API also rejects concurrent ingestion requests.
+
+Ingestion status is persisted in `data/ingestion_status.json` (under `DATA_DIR`). An unchanged completed video cannot be ingested again; a changed file can be re-indexed, and a failed ingestion can be retried. The status file is updated atomically. Run a single Uvicorn worker when using this JSON tracker. The API and UI must have access to the same source, chunk, and data directories.
+
+Enter a text query in the UI to retrieve and preview matching clips. The equivalent API routes are:
+
+- `GET /health` — API health.
+- `GET /videos` — list source videos and their ingestion status.
+- `GET /videos/preview?video_path=...` — stream a source MP4 for preview; the path must be relative to `SOURCE_VIDEO_DIR`.
+- `POST /ingest?video_path=...` — ingest one MP4 selected from `SOURCE_VIDEO_DIR`.
+- `GET /query?query=...&k=...` — retrieve the top `k` clips.
+
+Ingestion runs until complete before the API responds; the UI displays a progress spinner while waiting. The query endpoint returns clip data as Base64, so large clips or top-k values can produce large responses.
+
+The notebook remains available for experimentation. Refer [notebook.ipynb](notebook.ipynb) for sample flow.
+
+Example Python query from the notebook:
 
 ```python
 response = vector_db.retrieve("to view recent tickets", k=3)
@@ -77,11 +103,12 @@ src/
   config/         Environment-backed settings
   embeddings/     Gemini embedding client and request throttling
   vectorstore/    Persistent Chroma ingestion and retrieval
-  api/            Placeholder
+  main.py         FastAPI health, ingestion, and retrieval routes
+  ui.py           Streamlit ingestion and search interface
   generation/     Placeholder
   pipelines/      Placeholder
-notebook.ipynb    Current end-to-end experimentation workflow
+notebook.ipynb    Notebook-based experimentation workflow
 data/             Local videos, clips, and Chroma data (ignored by Git)
 ```
 
-The API and generation-related dependencies/configuration are present for future work, but those components do not currently implement a runnable service.
+Retrieved `document` values are clip paths, not captions or transcripts. The project currently returns video search results but does not pass them to an LLM to generate grounded answers.

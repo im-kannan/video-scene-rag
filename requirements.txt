@@ -11,6 +11,7 @@ pydantic-settings
 uvicorn
 scenedetect
 ffmpeg-python
+streamlit
 python-dotenv
 requests
 tinytag

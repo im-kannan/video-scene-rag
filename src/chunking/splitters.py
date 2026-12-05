@@ -41,6 +41,7 @@ def chunk_video(video_path: str, output_dir: str) -> list:
     for chunk in chunk_paths:
         metadata = extract_video_metadata(chunk)
         metadata["path"] = chunk
+        metadata["source_file"] = video_path
         chunk_details.append({
             "path": chunk,
             "metadata": metadata

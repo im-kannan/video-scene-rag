@@ -2,9 +2,9 @@
 
 ## Status and scope
 
-This repository currently implements a notebook-driven video chunking, embedding, and retrieval prototype. The design below describes the code that exists today, not a fully implemented conversational RAG service.
+This repository implements a video chunking, embedding, and retrieval prototype with FastAPI and Streamlit interfaces. The design below describes the code that exists today, not a complete conversational RAG service.
 
-The FastAPI, generation, pipeline, and reranking modules are empty placeholders. There is no HTTP API, automatic answer generation, transcript/caption production, or end-to-end chat flow yet.
+The API and UI support video ingestion, text search, and clip preview. The separate `src/api`, generation, pipeline, and reranking modules are placeholders. The Streamlit chat-style interface displays search results; it does not generate natural-language answers. Transcript/caption production is not implemented.
 
 ## Goals
 
@@ -17,7 +17,7 @@ The FastAPI, generation, pipeline, and reranking modules are empty placeholders.
 
 ```mermaid
 flowchart LR
-    A[Source video] --> B[PySceneDetect]
+    A[Source MP4] --> B[PySceneDetect]
     B --> C[Scene time ranges]
     C --> D[FFmpeg clip extraction]
     D --> E[Clip files and metadata]
@@ -27,19 +27,24 @@ flowchart LR
     I --> J[Chroma top-k query]
     G --> J
     J --> K[IDs, metadata, clip path, embedding, distance]
+    K --> L[FastAPI response with Base64 clip]
+    L --> M[Streamlit search result preview]
+    N[FastAPI video catalog] --> O[Streamlit video preview and ingest controls]
+    O --> P[Single-video ingestion request]
+    P --> D
 ```
 
 ### Chunking
 
 `src/chunking/detect_scenes.py` uses PySceneDetect's `ContentDetector` with a default threshold of `27.0`. `src/chunking/splitters.py` extracts each detected scene to a separate file with FFmpeg and records its path, name, duration, size, and extension.
 
-The notebook selects a source video from `SOURCE_VIDEO_DIR`, writes clips below `SOURCE_VIDEO_CHUNKS_DIR`, and currently uses a hard-coded filename (`HelpDesk Demo.mp4`) that must match the user's input or be edited.
+The API selects MP4 files below `SOURCE_VIDEO_DIR` (one relative path or all files when omitted) and writes clips below `SOURCE_VIDEO_CHUNKS_DIR`. The notebook uses a hard-coded filename (`HelpDesk Demo.mp4`) that must match the user's input or be edited. The embedding client labels input bytes as `video/mp4`, so the current API restricts ingestion to MP4 files.
 
 ### Embeddings
 
 `src/embeddings/embedder.py` sends clip bytes as `video/mp4` parts to the configured Gemini embedding model. Text queries are sent to the same model so Chroma can compare query and clip vectors. The client spaces request starts by at least `0.8` seconds to reduce request-rate pressure.
 
-The current notebook computes one embedding per clip sequentially. It collects those vectors before issuing a single batch upsert to Chroma. Async bulk orchestration is not part of the checked-in notebook or embedding client.
+The API computes embeddings with bounded concurrency (three in-flight chunk tasks) and sends one video's vectors to Chroma in a batch upsert. The client also spaces request starts by at least `0.8` seconds. Only one video ingestion can run at a time in the API process. The notebook computes embeddings sequentially before its batch upsert.
 
 ### Vector store and record shape
 
@@ -53,6 +58,20 @@ Each ingested record has:
 - **Document:** the clip's resolved filesystem path. This is a source reference, not a caption, transcript, or semantic text description.
 
 Retrieval embeds the text query and asks Chroma for the top `k` records, including documents, metadata, embeddings, and distances. The returned distance is a vector distance rather than a probability or confidence score; lower values indicate closer vectors.
+
+### API and UI
+
+`src/main.py` exposes:
+
+- `GET /health` for service health.
+- `GET /videos` to list source MP4 files and their ingestion status.
+- `GET /videos/preview` to stream one source-relative MP4 for the UI.
+- `POST /ingest` to ingest one source-relative MP4 path.
+- `GET /query` to retrieve clips and return their metadata, distance, and Base64-encoded video bytes.
+
+The ingestion handler awaits scene extraction and embedding work before responding; it is not a background job API. A process-local lock rejects overlapping ingestion requests. A JSON tracker under `DATA_DIR` records each relative video path, file size/modification fingerprint, status, timestamps, and failure details. An unchanged completed video is rejected; changed videos and failed ingestions can be retried. Tracker writes use an atomic file replacement.
+
+`src/ui.py` loads the catalog from the API, offers a preview and per-video ingest button, polls for status every two seconds, disables ingest controls while a job is active, and presents query results. The UI and API must see the same data and chunk directories. The UI can override the API base URL with `VIDEO_RAG_API_URL`. Since the lock is process-local, run one Uvicorn worker when using the JSON tracker.
 
 ## Configuration and persistence
 
@@ -70,7 +89,8 @@ Default persistent data is stored under `data/`, which is ignored by Git. Reuse 
 
 - **Textual grounding:** Documents are file paths. Add captions or transcripts if the generator should receive readable evidence; keep the clip path in metadata for source lookup.
 - **Generation:** Implement a retrieval-to-generation component that loads the selected clip or its caption and grounds responses in that content.
-- **Service/API:** Implement the currently empty API and pipeline modules before documenting or exposing HTTP endpoints.
-- **Ingestion scale:** The current notebook embeds clips sequentially and batches only the Chroma write. For larger datasets, add bounded concurrency, progress reporting, retry policy, and resumable ingestion while respecting provider quotas.
+- **Ingestion scale:** The API has bounded embedding concurrency, but ingestion is still one request that waits for completion. Larger datasets may need background jobs, progress reporting, retry policy, and resumability while respecting provider quotas.
+- **Distributed workers:** The JSON tracker and process-local lock are intended for a single API worker. Use shared transactional storage and a distributed lock before deploying multiple workers or replicas.
+- **Response size:** Query responses include Base64 clip bytes, which can grow with clip size and top-k. Consider a clip-serving endpoint or shared file access for larger deployments.
 - **Evaluation:** Add a labeled query/expected-clip set and measure retrieval quality (for example, recall at `k`) rather than relying only on visual inspection.
 - **Media robustness:** Validate FFmpeg availability and extraction results, and surface failures instead of persisting metadata for missing or incomplete clips.

@@ -17,6 +17,7 @@ dependencies = [
     "python-dotenv>=1.2.4",
     "requests>=2.34.2",
     "scenedetect>=0.7.3",
+    "streamlit>=1.68.0",
     "tinytag>=2.3.2",
     "tqdm>=4.70.1",
     "uvicorn>=0.55.0",

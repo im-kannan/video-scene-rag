@@ -6,6 +6,10 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+API_PORT = int(os.getenv("API_PORT", 8000))
+API_HOST = os.getenv("API_HOST", "0.0.0.0")
+API_URL = f"http://{API_HOST}:{API_PORT}"
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = Path(os.getenv("DATA_DIR", str(PROJECT_ROOT / "data"))).resolve()
 
